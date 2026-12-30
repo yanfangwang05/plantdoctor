@@ -2,25 +2,30 @@
 
 Knowledge-enhanced diagnostic tool for crop pests, diseases and weeds.
 
-This repository contains the reference implementation of the diagnostic workflow
-described in the paper: a user selects one of ten diagnostic categories, uploads
+This repository contains the standalone reference implementation of the diagnostic
+workflow described in the paper: a user selects a diagnostic category and uploads
 an image, the request is routed to the matching recognition contract, the returned
-label is linked to a knowledge record, and the whole transaction is written to an
-access log.
+label is linked to a structured knowledge record, and the full transaction is
+written to an access log.
 
-The implementation is deliberately small. It reproduces the workflow, the routing
-table and the JSON contracts of the deployed system, and it runs with no external
-service and no credential. It is not a copy of the platform the production service
-is embedded in; see [Relationship to the production deployment](#8-relationship-to-the-production-deployment).
+The deployed PlantDoctor service currently exposes **8 diagnostic categories**
+(five crops and three pest/weed categories) in its user interface. The standalone
+implementation reproduces the workflow, routing table, JSON contracts, knowledge
+lookup rule and access logging, and runs offline with no external service or
+credentials. It is not a copy of the institutional platform hosting the production
+service; see [Relationship to the production deployment](#9-relationship-to-the-production-deployment).
 
-Repository: <https://github.com/yanfangwang05/plantdoctor> · License: MIT
+- Repository: <https://github.com/yanfangwang05/plantdoctor>
+- Hosted live service: <https://www.agriknow.cn/app/assisting/diseases.html>
+- License: MIT
 
 ---
 
 ## 1. Quick start
 
-Requirements: JDK 17 and Maven 3.9 or newer. Nothing else. No database, no
-registry, no message broker, no image-recognition account.
+Requirements: **JDK 17** and **Maven 3.9+**. Nothing else is required for the
+default offline profile—no database, no service registry, no message broker and no
+image-recognition account.
 
 ```bash
 git clone https://github.com/yanfangwang05/plantdoctor.git
@@ -29,17 +34,17 @@ mvn clean package
 java -jar target/plantdoctor-1.0.0.jar
 ```
 
-Then open <http://localhost:8080>. The web page lists the 8 categories, lets you
-upload an image, and shows the label, the linked knowledge record and the recent
-request log.
+Then open <http://localhost:8080>. The demo page lists the diagnostic categories,
+lets you upload an image, and displays the returned label, linked knowledge record
+and recent access log.
 
-Expected startup output, in the offline profile:
+Expected startup output in the default offline (`mock`) profile:
 
-```
+```text
 The following 1 profile is active: "mock"
 Tomcat started on port 8080 (http)
 Started PlantDoctorApplication in 2.1 seconds
-Mock recognition fixtures loaded: 0 by hash, 13 by file name, 8 category defaults
+Mock recognition fixtures loaded: 0 by hash, 13 by file name, 10 category defaults
 ```
 
 Health check:
@@ -49,14 +54,14 @@ curl http://localhost:8080/actuator/health
 # {"status":"UP"}
 ```
 
-Command line diagnosis, using one of the bundled sample images:
+Command-line diagnosis using a bundled sample image:
 
 ```bash
 curl -F "cropType=WHEAT" -F "file=@samples/wheat_rust.jpg" \
      http://localhost:8080/api/diagnosis
 ```
 
-Full verification (build, start, 25 assertions, shutdown):
+Full offline verification (build, startup, 25 HTTP assertions, shutdown):
 
 ```bash
 ./scripts/smoke-test.sh
@@ -66,38 +71,44 @@ Full verification (build, start, 25 assertions, shutdown):
 
 ## 2. Repository layout
 
-```
-pom.xml                     Spring Boot 3.3.5, JDK 17, Maven Central artifacts only
+```text
+pom.xml                       Spring Boot 3.3.5, JDK 17, Maven Central artifacts only
+.env.example                  Environment variable template for remote/prod deployment
 src/main/java/cn/caas/plantdoctor/
-  domain/InsectCropType     the routing table of Table 1, as an enumeration
-  controller/               the three HTTP endpoints
-  service/RecognitionService      provider boundary (mock | remote)
-  service/KnowledgeService        knowledge lookup boundary
-  repository/               access log persistence
-  util/FileStorageUtil      upload validation and renaming
+  domain/InsectCropType       Diagnostic category routing table (enumeration)
+  controller/                 HTTP endpoints (/api/diagnosis, /api/knowledge, /api/crop-types, /api/meta)
+  service/RecognitionService  Pluggable recognition provider boundary (mock | remote | custom)
+  service/KnowledgeService    Knowledge lookup boundary
+  repository/                 Access-log persistence
+  util/FileStorageUtil        Upload validation and safe renaming
 src/main/resources/
-  application.yml           base configuration, default profile "mock"
-  application-mock.yml      offline profile
-  application-prod.yml      real database and real recognition services
-  schema.sql, data.sql      in-memory schema and 24 seed knowledge records
-  mock/recognition.json     recognition fixtures (not a model, see section 6)
-  static/index.html         the demo page, no external assets
-docs/                       API contracts, data dictionary, desensitization record
-samples/                    small images that map to fixtures
-scripts/smoke-test.sh       end-to-end verification
+  application.yml             Base configuration (default profile: mock)
+  application-mock.yml        Offline demo/test profile (H2 + fixtures)
+  application-prod.yml        Production profile (MySQL + external recognition service)
+  schema.sql, data.sql        In-memory schema and 24 seed knowledge records
+  mock/recognition.json       Fixture responses for offline workflow verification (not a model)
+  static/index.html           Self-contained demo web page (no external assets)
+docs/
+  AI_SERVICE.md               External recognition API contracts (credentials omitted)
+  KNOWLEDGE_BASE.md           Knowledge table schema, lookup rule and boundaries
+  DESENSITIZATION.md          Record of credential and platform desensitization
+samples/                      Sample images for local workflow verification
+evaluation/                   Evaluation script, test manifest and label mapping (see Section 7)
+scripts/smoke-test.sh         End-to-end offline HTTP verification script
 ```
 
 ---
 
-## 3. What the workflow does
+## 3. Diagnostic workflow
 
-```
-image + category
+```text
+image + category (multipart/form-data: file, cropType)
       |
       v
-[ routing ]  category -> provider identifier (Table 1)
+[ routing ]  category -> provider identifier (InsectCropType)
       |
-      +--> general path   (8 categories)  POST crop_id + image URL
+      +--> general path   (8 exposed categories)       POST crop_id + image URL
+      +--> dedicated path (2 retained code categories) multipart imageType + bytes
       |
       v
 [ label + confidence ]
@@ -109,64 +120,68 @@ image + category
 [ access log ]  label, confidence, provider, matched flag, raw response
 ```
 
-### 3.1 Routing table
+### 3.1 Diagnostic categories and routing table
 
-Ten categories are selectable by the user: five crops (apple, citrus, grape,
-rice, wheat) and three damage types (insect pest, fall armyworm,
-grass weed). Corn and soybean have no coverage on the general endpoint and are
-served by a separate contract, hence the two paths.
+The deployed PlantDoctor interface exposes **8 diagnostic categories**: five crops
+(Apple, Citrus, Grape, Rice, Wheat) and three pest/weed categories (Insect pest,
+Fall armyworm, Grass weed). All 8 exposed categories are served by the general
+recognition contract.
 
-The enumeration is the single source of truth; the same table can be read at
-runtime from `GET /api/crop-types`, so the table in the paper can be checked
-against the code without reading Java sources.
+Two additional crop entries (`SOYBEAN` and `CORN`, routed to a separate dedicated
+contract) are retained in the `InsectCropType` enumeration, fixtures and automated
+tests to preserve the dual-contract routing architecture for future activation;
+they are not exposed in the current production interface and are excluded from the
+8-category quantitative evaluation reported in the paper.
 
-| Category | Chinese | Path | Provider identifier |
-|---|---|---|---|
-| APPLE | 苹果 | general | `crop_id=123` |
-| CITRUS | 柑橘 | general | `crop_id=1` |
-| GRAPE | 葡萄 | general | `crop_id=127` |
-| RICE | 水稻 | general | `crop_id=132` |
-| WHEAT | 小麦 | general | `crop_id=131` |
-| INSECT | 虫体 | general | `crop_id=143` |
-| YEE | 草地贪夜蛾 | general | `crop_id=142` |
-| GRASS | 杂草 | general | `crop_id=2` |
+| Category | Chinese | UI status | Path | Provider identifier |
+|---|---|---|---|---|
+| `APPLE` | 苹果 | Exposed | general | `crop_id=123` |
+| `CITRUS` | 柑橘 | Exposed | general | `crop_id=1` |
+| `GRAPE` | 葡萄 | Exposed | general | `crop_id=127` |
+| `RICE` | 水稻 | Exposed | general | `crop_id=132` |
+| `WHEAT` | 小麦 | Exposed | general | `crop_id=131` |
+| `INSECT` | 虫体 | Exposed | general | `crop_id=143` |
+| `YEE` | 草地贪夜蛾 | Exposed | general | `crop_id=142` |
+| `GRASS` | 杂草 | Exposed | general | `crop_id=2` |
+| `SOYBEAN` | 大豆 | Retained in code (not exposed in current UI) | dedicated | `imageType=15` |
+| `CORN` | 玉米 | Retained in code (not exposed in current UI) | dedicated | `imageType=14` |
+
+`InsectCropType` is the single source of truth in code and can be inspected at
+runtime via `GET /api/crop-types`.
 
 ### 3.2 Recognition contracts
 
-Both contracts belong to a commercial provider and are documented, without
-credentials, in [docs/AI_SERVICE.md](docs/AI_SERVICE.md). The general path first
-exchanges a client identifier for an access token (cached for 23 hours, one hour
-short of its stated lifetime) and then submits an image reference. The dedicated
-path submits the image bytes as multipart form data together with a license
-string issued to the institution.
+Both recognition contracts belong to a licensed commercial provider and are
+documented, without credentials or vendor URLs, in [docs/AI_SERVICE.md](docs/AI_SERVICE.md).
+The general contract exchanges client credentials for a bearer access token
+(cached for 23 hours, one hour short of its stated lifetime) and submits an image
+reference; the dedicated contract submits image bytes as multipart form data with
+an institution-issued license string.
 
-A provider returns a label (a Chinese pest, disease or weed name) and a
-confidence score. It does not return an identifier, a taxonomy code or a
-knowledge record; the linkage step exists precisely because of that.
+The provider returns a Chinese pest, disease or weed label and, on the general
+path, a confidence score. It does not return a taxonomy code or a structured
+knowledge record, which is why the knowledge linkage step follows recognition.
 
 ### 3.3 Knowledge linkage
 
-Linkage is a name-based lookup, not a semantic match:
+Knowledge linkage is a deterministic name-based lookup, not semantic retrieval or
+open-set reasoning:
 
-1. exact match on the canonical Chinese name;
-2. otherwise containment on the alias column.
+1. exact match on the canonical Chinese name (`zh_name`);
+2. otherwise containment match on the alias column (`zh_alias_name`).
 
-One alias may belong to several records; the current implementation returns the
-first match and records that only one record was returned. This is stated plainly
-because it bounds what the knowledge layer can claim: it is a lookup, and calling
-it retrieval or reasoning would misrepresent the system. Measured behaviour is in
+When multiple records share an alias, the first matched row is returned. When a
+returned label has no matching knowledge record, the response returns the label
+and confidence without treatment advice (`diseaseData` empty) and records
+`knowledgeMatched=false` in the access log, preventing unmatched labels from being
+paired with arbitrary control measures. Details and boundaries are documented in
 [docs/KNOWLEDGE_BASE.md](docs/KNOWLEDGE_BASE.md).
-
-Requests whose label finds no record are **not** reported as a diagnosis. They are
-answered with the label, no knowledge payload, and `knowledgeMatched=false` in the
-log, so the share of unmatched labels can be reported separately from the share of
-successful diagnoses.
 
 ---
 
 ## 4. HTTP API
 
-Every endpoint answers with the same envelope:
+Every JSON endpoint returns the same envelope:
 
 ```json
 {"success": true, "message": null, "data": {...}}
@@ -174,32 +189,42 @@ Every endpoint answers with the same envelope:
 
 | Method | Path | Parameters | Purpose |
 |---|---|---|---|
-| GET | `/api/crop-types` | – | routing table, ten entries |
-| GET | `/api/meta` | – | version, active recognition mode, category count |
-| POST | `/api/diagnosis` | `file`, `cropType` | the full workflow |
-| GET | `/api/knowledge` | `name` | knowledge lookup without recognition |
-| GET | `/api/diagnosis/logs` | `limit` (default 20, max 200) | recent requests |
-| GET | `/actuator/health` | – | liveness, used by the smoke test |
+| GET | `/api/crop-types` | – | Routing table from `InsectCropType` |
+| GET | `/api/meta` | – | Version, active recognition mode, category count |
+| POST | `/api/diagnosis` | `file`, `cropType` (`multipart/form-data`) | Full diagnostic workflow |
+| GET | `/api/knowledge` | `name` | Knowledge lookup without recognition |
+| GET | `/api/diagnosis/logs` | `limit` (default 20, max 200) | Recent access log entries |
+| GET | `/actuator/health` | – | Liveness check |
 
-`cropType` accepts the numeric code, the upper-case key (`WHEAT`) or the display
-name (`Wheat`). An unknown category is rejected before any file is stored.
+`cropType` accepts the numeric code, upper-case key (`WHEAT`) or English display
+name (`Wheat`). Unknown categories and non-image uploads are rejected before
+storage.
 
-Diagnosis response:
+Example diagnosis response:
 
 ```json
 {
   "success": true,
+  "message": null,
   "data": {
-    "diagnosis": {"insectName": "小麦条锈病", "trustLevel": 0.9899, "provider": "mock"},
-    "diseaseData": {"zhName": "小麦条锈病", "hazardSymptoms": "...", "preventionMethods": "..."},
+    "diagnosis": {
+      "insectName": "小麦条锈病",
+      "trustLevel": 0.9899,
+      "provider": "mock"
+    },
+    "diseaseData": {
+      "zhName": "小麦条锈病",
+      "hazardSymptoms": "...",
+      "preventionMethods": "..."
+    },
     "logId": "9f1c..."
   }
 }
 ```
 
-`diseaseData` is empty when the label has no knowledge record. Keys are camel
-case, converted from the production column names, so the payload shape is the same
-in both deployments.
+`diseaseData` is empty when the label matches no knowledge record. Column names
+are converted from `snake_case` to `camelCase` so the payload shape matches the
+production service.
 
 ---
 
@@ -207,162 +232,209 @@ in both deployments.
 
 ### 5.1 Profiles
 
-| Profile | Database | Recognition | Intended use |
+| Profile | Database | Recognition provider | Intended use |
 |---|---|---|---|
-| `mock` (default) | embedded H2, created at start | bundled fixtures | reviewers, demonstrations, tests |
-| `prod` | MySQL, schema untouched | real provider | the deployed service |
+| `mock` (default) | Embedded H2 (initialized at startup) | Bundled fixtures | Offline workflow verification, demos, unit/smoke tests |
+| `prod` | MySQL (`spring.sql.init.mode=never`) | Configured external provider | Live deployment with authorized credentials |
 
 ```bash
-java -jar target/plantdoctor-1.0.0.jar                              # mock
-java -jar target/plantdoctor-1.0.0.jar --spring.profiles.active=prod # prod
+java -jar target/plantdoctor-1.0.0.jar                              # mock (offline)
+java -jar target/plantdoctor-1.0.0.jar --spring.profiles.active=prod # prod (live)
 ```
 
-`prod` sets `spring.sql.init.mode=never` on purpose: the production database
-already holds the knowledge records, and running `schema.sql` would drop the table.
-
-The profile decides the recognition provider; there is no second switch. In `prod`
-a missing credential fails the request with an explicit message instead of falling
-back to fixtures, so a fixture label can never be mistaken for a production result.
+`prod` disables SQL schema initialization (`spring.sql.init.mode=never`) so it
+never overwrites an existing production knowledge database. In `prod`, missing
+credentials produce an explicit error rather than silently falling back to mock
+fixtures.
 
 ### 5.2 Environment variables
 
-Copy `.env.example` to `.env` and fill in only what you have. Every variable is
-optional for the default profile.
+Copy `.env.example` to `.env` and set only the variables required for your
+deployment. All variables are optional in the default `mock` profile.
 
 | Variable | Required when | Meaning |
 |---|---|---|
-| `RECOGNITION_BASE_URL`, `RECOGNITION_TOKEN_PATH`, `RECOGNITION_PREDICT_PATH` | mode `remote`, general path | endpoint addresses |
-| `RECOGNITION_CLIENT_ID`, `RECOGNITION_CLIENT_SECRET` | mode `remote`, general path | credentials issued by the vendor |
-| `CORN_SOY_URL`, `CORN_SOY_LICENSE` | mode `remote`, corn or soybean | dedicated endpoint and license |
-| `DB_URL`, `DB_USERNAME`, `DB_PASSWORD` | profile `prod` | MySQL connection |
-| `PLANTDOCTOR_UPLOAD_DIR` | optional | where uploads are written, default `./uploads` |
-| `PLANTDOCTOR_PUBLIC_BASE_URL` | mode `remote`, general path | public URL of `/uploads/**`, because that contract fetches the image by URL |
+| `RECOGNITION_BASE_URL`, `RECOGNITION_TOKEN_PATH`, `RECOGNITION_PREDICT_PATH` | `remote` mode, general path | External recognition endpoint addresses |
+| `RECOGNITION_CLIENT_ID`, `RECOGNITION_CLIENT_SECRET` | `remote` mode, general path | Vendor-issued client credentials |
+| `CORN_SOY_URL`, `CORN_SOY_LICENSE` | `remote` mode, retained dedicated path | Dedicated endpoint address and license string |
+| `DB_URL`, `DB_USERNAME`, `DB_PASSWORD` | `prod` profile | MySQL connection parameters |
+| `PLANTDOCTOR_UPLOAD_DIR` | Optional | Local upload storage path (default `./uploads`) |
+| `PLANTDOCTOR_PUBLIC_BASE_URL` | `remote` mode, general path | Public base URL exposing `/uploads/**` when the external API fetches images by URL |
 
-Credentials are never stored in the repository, in `application*.yml`, or in the
-test fixtures. Values are read from the environment at start-up.
-
----
-
-## 6. Mock mode: what it is and what it is not
-
-Mock mode exists so that a reader can reproduce the workflow without a commercial
-agreement. It replaces exactly one component, the recognition provider. Routing,
-validation, knowledge linkage, logging and the HTTP contracts are the real code.
-
-**The labels in `mock/recognition.json` are fixed answers, not predictions.**
-
-- They are selected by image hash, then by file name, then by category default.
-- They are not produced by a model and do not respond to image content.
-- Any accuracy, precision or recall figure computed in this mode is meaningless.
-- Accuracy figures in the paper were obtained with the real providers in `prod`.
-
-In a publication or derivative work, state the mode used. Running the demo is not
-an evaluation.
+No credentials, secrets or vendor URLs are committed to the repository,
+`application*.yml` or test fixtures.
 
 ---
 
-## 7. Tests
+## 6. Reproducing the workflow vs. evaluating live diagnostic performance
+
+Because the underlying production recognition API is a paid, institution-licensed
+commercial service, credentials cannot be redistributed in an open-source
+repository. Independent researchers have three clear options depending on their
+goal:
+
+### 6.1 Offline workflow verification (`mock` profile)
+
+The default `mock` profile replaces only the recognition provider while running
+the real routing, validation, knowledge linkage, HTTP API and logging code.
+
+**Labels in `src/main/resources/mock/recognition.json` are fixed fixtures, not
+model predictions:**
+
+- Lookup order is SHA-256 hash → file name → category default.
+- Fixtures do not inspect image content.
+- Accuracy, precision, recall or F1 computed in `mock` mode is meaningless and
+  must never be reported as diagnostic performance.
+
+### 6.2 Live diagnostic performance testing via the hosted PlantDoctor service
+
+To test real end-to-end diagnostic performance without holding commercial vendor
+credentials, independent researchers can submit test images directly through the
+publicly accessible hosted PlantDoctor service:
+
+- **Hosted web interface:** <https://www.agriknow.cn/app/assisting/diseases.html>
+
+The hosted deployment is backed by the licensed commercial recognition service
+and the full production knowledge base. Both the hosted service and this
+standalone release accept `multipart/form-data` requests with the same `file` and
+`cropType` input fields (the standalone release exposes `POST /api/diagnosis`,
+while the hosted institutional platform mounts the endpoint under its platform
+path). Because recognition depends on an external commercial service whose models
+and network conditions may evolve over time, live metrics observed on future runs
+may differ slightly from the snapshot reported in the paper.
+
+### 6.3 Local live deployment or integrating an alternative/local model
+
+Researchers who prefer local execution with real models can either:
+
+1. **Use authorized vendor credentials:** configure the environment variables in
+   `.env.example` and start with `--spring.profiles.active=prod`; or
+2. **Plug in a local or alternative recognition provider:** implement the single
+   `RecognitionService` interface (`providerId()` and `recognize(Path, String, InsectCropType)`)
+   and register it via `plantdoctor.recognition.mode`. No changes to controllers,
+   routing, knowledge lookup or access logging are required. Returned labels
+   should use Chinese names compatible with `zh_name` / `zh_alias_name` in the
+   knowledge table. See [docs/AI_SERVICE.md](docs/AI_SERVICE.md) Section 6.
+
+---
+
+## 7. Quantitative evaluation and reproducibility materials
+
+In the paper, live end-to-end evaluation was conducted sequentially on **493 test
+images** across the **8 exposed diagnostic categories** (133 fine-grained labels)
+through the deployed PlantDoctor service, yielding:
+
+- **Valid responses:** 492 / 493 (99.8%; 1 HTTP transport failure in Apple)
+- **Detection rate:** 96.5% (475 / 492; 17 returned `unrecognized`)
+- **Micro-Precision:** 83.6% (397 / 475)
+- **Micro-Recall:** 80.7% (397 / 492)
+- **Micro-F1:** 82.1%
+- **End-to-end latency:** median 6.11 s, mean 8.64 s (range 0.73–69.21 s)
+
+Because part of the 493-image evaluation set originates from field diagnosis
+records and third-party image collections, the complete image archive cannot be
+redistributed due to privacy, copyright and platform restrictions. To support
+transparent verification of the evaluation protocol and metric calculation, the
+`evaluation/` directory provides:
+
+- `evaluation/eval_accuracy.py` — evaluation and metric computation script
+  (detection rate, per-category accuracy, micro-precision, micro-recall, micro-F1
+  and latency statistics);
+- `evaluation/test_manifest.csv` — metadata manifest for the evaluated dataset
+  (category and reference labels);
+- `evaluation/label_mapping.csv` — label equivalence/mapping table used during
+  scoring;
+- `samples/` — publicly shareable sample images for verifying the workflow.
+
+---
+
+## 8. Automated tests
 
 ```bash
-mvn test                 # 15 tests
-./scripts/smoke-test.sh  # builds, starts, 25 assertions, stops
+mvn test                 # 15 unit and Spring MVC workflow tests
+./scripts/smoke-test.sh  # build, start packaged jar, 25 HTTP assertions, stop
 ```
 
-`mvn test` covers the routing table, the end-to-end workflow, alias linkage, the
-unmatched-label path, input validation and log persistence.
+Both suites run completely offline and deterministically without network access.
+`scripts/smoke-test.sh` verifies:
 
-`scripts/smoke-test.sh` does the same over real HTTP against the packaged jar. It
-verifies that the artefact starts with no external dependency, then exercises:
-
-| Check | Why it matters |
+| Check | Purpose |
 |---|---|
-| `/actuator/health` responds | the artefact starts with no database and no credential |
-| ten categories are served | the published routing table matches the code |
-| WHEAT and CORN diagnose end to end | both contracts and both paths are wired |
-| an alias resolves to a canonical record | linkage falls back to the alias column |
-| an unknown label is reported unmatched | a label without knowledge is not presented as a diagnosis |
-| an unknown category and a non-image are rejected | input validation happens before storage |
-| every request appears in the log | the denominator for the reported rates exists |
-
-Both are offline and deterministic; neither touches the network.
+| `/actuator/health` responds `UP` | Artifact starts with no external DB or credentials |
+| `/api/crop-types` serves the routing table | Published routing table matches code |
+| General and dedicated paths diagnose end to end | Both recognition contracts and linkage are wired |
+| Alias label resolves to canonical record | Fallback to `zh_alias_name` works |
+| Unknown label is reported unmatched | Unmatched labels suppress treatment advice |
+| Unknown category and non-image are rejected | Validation runs before storage |
+| Requests appear in `/api/diagnosis/logs` | Access log captures both matched and unmatched requests |
 
 ---
 
-## 8. Relationship to the production deployment
+## 9. Relationship to the production deployment
 
-The deployed service runs inside an institutional platform. This repository is a
-re-implementation of its diagnostic workflow, not a mirror of the platform.
+The deployed service runs inside an institutional platform (AIKS). This repository
+re-implements the diagnostic workflow as a clean, standalone Spring Boot service:
 
-Removed, because they are platform infrastructure and not part of the workflow:
-
-| Removed | Replaced by |
+| Production platform component | Standalone replacement |
 |---|---|
-| in-house parent POM and private artifacts | Spring Boot parent, Maven Central only |
-| Dubbo RPC for the knowledge service | `KnowledgeService` interface, local JDBC implementation |
-| Nacos configuration and registry | `application*.yml` and environment variables |
-| MyBatis-Plus | `JdbcTemplate` |
-| Beetl templates and a large static bundle | one self-contained HTML page |
-| `system`-scoped local jar | no local jars; the project builds from a clean machine |
+| Internal parent POM and private artifacts | `spring-boot-starter-parent` 3.3.5, Maven Central only |
+| Dubbo RPC knowledge service | `KnowledgeService` interface + local JDBC (`JdbcTemplate`) |
+| Nacos configuration and service registry | `application*.yml` and environment variables |
+| MyBatis-Plus | Spring `JdbcTemplate` |
+| Beetl templates and platform static bundle | Single self-contained `static/index.html` |
+| `system`-scoped local jars | None; builds cleanly on any machine with JDK 17 + Maven 3.9+ |
 
-What is preserved, because it is what the paper describes: the routing table, both
-recognition contracts, the knowledge lookup rule, the response shape, and the
-access-log fields used for reporting.
-
-A reader can therefore verify the workflow and the contracts, and cannot verify
-the platform plumbing. That boundary is stated here rather than implied.
+Preserved faithfully from the deployed system: the category routing table, both
+external recognition contracts, the name/alias knowledge lookup rule, the camelCase
+JSON response structure and the access-log schema.
 
 ---
 
-## 9. Data
+## 10. Data and knowledge base
 
-`schema.sql` and `data.sql` create and seed an in-memory database at start-up.
-The 24 seed rows are hand-written examples covering all ten categories; they are
-not the production knowledge base and are far too few to measure retrieval
-quality. Column names and meanings match the production table, so the JSON
-contract is identical in both deployments. The data dictionary is in
-[docs/KNOWLEDGE_BASE.md](docs/KNOWLEDGE_BASE.md).
-
-The production knowledge base is not redistributed here. It is a licensed
-institutional asset; the redistribution terms are documented in
-[docs/KNOWLEDGE_BASE.md](docs/KNOWLEDGE_BASE.md).
-
----
-
-## 10. Desensitization
-
-All credentials, internal addresses and institution-specific identifiers were
-removed or replaced by environment variables. The record of what was changed, and
-why, is in [docs/DESENSITIZATION.md](docs/DESENSITIZATION.md). No real value
-appears anywhere in this repository, including its history, because the repository
-history was restarted rather than rewritten.
+- **Seed data in this repository:** `schema.sql` and `data.sql` initialize an
+  in-memory H2 table with 24 hand-written example records sharing the exact column
+  schema of the production table (`caas_diseases_pests_agridata`). These seed rows
+  are for workflow verification only and cannot be used to evaluate retrieval
+  coverage.
+- **Production knowledge base:** The deployed service uses 4,938 standardized
+  records drawn from the Crop Pest, Disease and Weed Database of the Agricultural
+  Academic Service Platform
+  (<https://agri.nais.net.cn/specialtyresources/list19-1.html>, maintained by the
+  Agricultural Information Institute of the Chinese Academy of Agricultural
+  Sciences; full access requires platform registration). The platform database
+  compiles entries from multiple specialized plant-protection collection sources,
+  consolidates duplicates by canonical name, and checks control measures against
+  officially published CAAS plant protection guidelines with manual expert review.
+  It is an institutional asset and is not redistributed here; see
+  [docs/KNOWLEDGE_BASE.md](docs/KNOWLEDGE_BASE.md).
 
 ---
 
-## 11. Note for the metadata table
+## 11. Desensitization
 
-This build requires **JDK 17**, because Spring Boot 3.3 and the Jakarta EE namespace require it. The
-table should be updated before resubmission; the requirement is asserted by
-`pom.xml` (`java.version=17`, `maven-compiler-plugin` release 17) and by CI-style
-verification in `scripts/smoke-test.sh`.
+All credentials, internal hostnames and institution-specific identifiers were
+removed or externalized to environment variables. The complete record is in
+[docs/DESENSITIZATION.md](docs/DESENSITIZATION.md). No real secrets appear in the
+repository or its commit history.
 
 ---
 
 ## 12. License and contact
 
-MIT, see [LICENSE](LICENSE). The license covers the code in this repository. It
-does not grant rights to the third-party recognition services or to the
-production knowledge base, which are addressed separately in the documents above.
+Released under the **MIT License**; see [LICENSE](LICENSE). The license applies to
+the source code in this repository and does not grant rights to the third-party
+commercial recognition services or the institutional production knowledge base.
 
-The copyright line in [LICENSE](LICENSE) is a placeholder: the names of the
-authors and their affiliation appear on the paper, not in the repository.
-
-Issues and questions: open an issue on the repository.
+Questions and issue reports: please open an issue on
+<https://github.com/yanfangwang05/plantdoctor/issues>.
 
 ---
 
 ## 中文快速开始
 
-环境要求：JDK 17 + Maven 3.9，不需要数据库、注册中心或任何识别服务账号。
+- **运行环境**：JDK 17 + Maven 3.9+（默认离线 `mock` 模式无需数据库、注册中心或识别服务账号）。
+- **在线托管测试入口**：<https://www.agriknow.cn/app/assisting/diseases.html>（可直接提交图像体验真实识别与知识关联效果，无需商业识别凭证）。
 
 ```bash
 git clone https://github.com/yanfangwang05/plantdoctor.git
@@ -371,12 +443,18 @@ mvn clean package
 java -jar target/plantdoctor-1.0.0.jar      # 默认 mock 模式
 ```
 
-浏览器打开 <http://localhost:8080>，选择作物/类型、上传图片即可看到完整流程：
-识别标签 → 知识关联 → 访问日志。
+浏览器打开 <http://localhost:8080>，选择诊断类别并上传图像，即可验证完整流程：
+类别路由 → 识别标签 → 知识关联 → 访问日志。
 
 命令行验证：
 
 ```bash
 curl -F "cropType=WHEAT" -F "file=@samples/wheat_rust.jpg" http://localhost:8080/api/diagnosis
-./scripts/smoke-test.sh          # 编译 + 启动 + 25 项断言 + 关闭
+./scripts/smoke-test.sh          # 编译 + 启动 + 25 项 HTTP 断言 + 自动关闭
 ```
+
+使用与复现说明：
+
+1. **诊断类别口径**：当前生产服务界面对外开放 **8 个诊断类别**（苹果、柑橘、葡萄、水稻、小麦、虫体、草地贪夜蛾、杂草，均走通用识别契约）；代码中保留 `SOYBEAN`（大豆）与 `CORN`（玉米）两个专用契约枚举项及测试样例用于架构兼容与后续扩展，未在当前生产界面开放，也不纳入论文的 8 类定量评估。
+2. **`mock` 模式边界**：`mock/recognition.json` 中的标签为固定预置样例而非模型预测，仅用于离线流程验证；不得使用 `mock` 模式结果计算准确率、精确率、召回率或 F1。
+3. **真实性能测试**：研究者可通过公开托管服务（<https://www.agriknow.cn/app/assisting/diseases.html>）直接测试真实诊断效果，或在本地 `prod` 模式下通过环境变量（见 `.env.example`）配置自有授权凭证，亦可实现 `RecognitionService` 接口接入本地或替代识别模型。
