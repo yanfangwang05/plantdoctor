@@ -27,19 +27,22 @@ Two consequences, stated once and applied throughout:
 
 ---
 
-## 2. Two contracts, ten categories
+## 2. Two contracts, eight exposed categories (+ two retained in code)
 
 The provider exposes two different endpoints. Which one applies is decided by the
 diagnostic category, not by the image:
 
-| Contract | Categories | Transport | Identifier |
-|---|---|---|---|
-| general | apple, citrus, grape, rice, wheat, insect pest, fall armyworm, grass weed | JSON over HTTPS, image by URL | `crop_id` |
-| dedicated | corn, soybean | multipart form data, image bytes | `imageType` |
+| Contract | Categories | UI status | Transport | Identifier |
+|---|---|---|---|---|
+| general | apple, citrus, grape, rice, wheat, insect pest, fall armyworm, grass weed | Exposed (8 categories) | JSON over HTTPS, image by URL | `crop_id` |
+| dedicated | corn, soybean | Retained in code (not exposed in current UI) | multipart form data, image bytes | `imageType` |
 
 The reason for two contracts is coverage: the general endpoint has no model for
-corn or soybean, so the provider offers a separate one. The mapping itself is in
-`InsectCropType` and readable at runtime from `GET /api/crop-types`.
+corn or soybean, so the provider offers a separate one. The deployed production
+interface currently exposes the 8 general-path categories (which are the 8
+categories evaluated in the paper), while `CORN` and `SOYBEAN` are retained in
+`InsectCropType` and automated tests for architectural compatibility and future
+activation. The mapping is readable at runtime from `GET /api/crop-types`.
 
 ---
 
@@ -166,8 +169,11 @@ None of these appear in the repository, in `application*.yml`, in fixtures or in
 test data. Tests run in `mock` mode and never reach the network.
 
 Requesting access is a commercial process outside the scope of this repository.
-A reader without credentials can still run every part of the workflow except the
-vendor call itself.
+A reader without credentials can still verify the full workflow locally in `mock`
+mode, or evaluate live end-to-end diagnostic performance through the publicly
+accessible hosted PlantDoctor service
+(<https://www.agriknow.cn/app/assisting/diseases.html>), which is backed by the
+institution's licensed deployment.
 
 ---
 

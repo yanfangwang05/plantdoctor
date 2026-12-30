@@ -102,8 +102,9 @@ diagnosis would conflate two different steps.
 
 ## 4. Seed data versus production data
 
-The repository ships 24 hand-written rows in `data.sql`, covering all ten
-categories, plus two deliberate edge cases:
+The repository ships 24 hand-written rows in `data.sql`, covering the 8 exposed
+diagnostic categories and the 2 retained code categories (corn and soybean), plus
+two deliberate edge cases:
 
 | Row | Purpose |
 |---|---|
@@ -115,12 +116,18 @@ They exist so the workflow can be followed offline. **They are not the productio
 knowledge base**, they are not a sample of it, and any rate measured on them is
 meaningless.
 
-The production knowledge base is held by the institution that operates the
-service. It is not redistributed in this repository: the records are a licensed
-institutional asset and the redistribution terms are separate from the MIT license
-that covers the code. The table structure, the lookup rule and the JSON contract
-are published instead, which is what a reader needs in order to understand and
-re-implement the layer.
+The production knowledge base contains 4,938 standardized records drawn from the
+Crop Pest, Disease and Weed Database of the Agricultural Academic Service Platform
+(<https://agri.nais.net.cn/specialtyresources/list19-1.html>, maintained by the
+Agricultural Information Institute of the Chinese Academy of Agricultural
+Sciences; full access requires platform registration). The platform database
+compiles entries from multiple specialized plant-protection collection sources,
+consolidates duplicates by canonical name, and checks control measures against
+officially published CAAS plant protection guidelines with manual expert review.
+It is an institutional asset and is not redistributed in this repository; the
+redistribution terms are separate from the MIT license that covers the code. The
+table structure, lookup rule and JSON contract are published here so a reader can
+understand and re-implement the layer with their own data.
 
 ---
 
